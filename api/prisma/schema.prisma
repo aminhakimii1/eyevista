@@ -1,0 +1,217 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+enum TaskPriority {
+  Low
+  Medium
+  High
+  Urgent
+}
+
+enum TaskStatus {
+  Pending
+  InProgress
+  Completed
+  Blocked
+}
+
+enum StandupPlatform {
+  GoogleMeet
+  Zoom
+  Teams
+}
+
+enum StandupStatus {
+  Scheduled
+  Completed
+  Cancelled
+}
+
+enum NotificationType {
+  TaskUpdate
+  Standup
+  Deadline
+  Alert
+}
+
+enum NotificationStatus {
+  Unread
+  Read
+  Dismissed
+}
+
+enum ActivityActionType {
+  Login
+  UserCreated
+  UserUpdated
+  UserDeleted
+  SettingsUpdated
+  TaskCreated
+  TaskUpdated
+  TaskProgressUpdated
+  ActivityPing
+}
+
+model Role {
+  id        Int      @id @default(autoincrement())
+  name      String   @unique
+  createdAt DateTime @default(now())
+
+  users User[]
+
+  @@map("roles")
+}
+
+model User {
+  id           Int       @id @default(autoincrement())
+  name         String
+  email        String    @unique
+  passwordHash String
+  createdAt    DateTime  @default(now())
+  lastLogin    DateTime?
+  lastActivity DateTime?
+
+  roleId Int
+  role   Role @relation(fields: [roleId], references: [id])
+
+  createdProjects Project[]        @relation("ProjectCreatedBy")
+  tasks           Task[]
+  progressUpdates TaskProgress[]
+  notifications   Notification[]
+  standupsCreated StandupMeeting[] @relation("StandupCreatedBy")
+  activityLogs    ActivityLog[]
+
+  updatedSettings SystemSettings[] @relation("SettingsUpdatedBy")
+
+  @@map("users")
+}
+
+model SystemSettings {
+  id                   Int      @id @default(1)
+  enableInsights       Boolean  @default(true)
+  enableEmailReminders Boolean  @default(false)
+  enableStandups       Boolean  @default(true)
+  idleTimeoutMinutes   Int      @default(5)
+  updatedAt            DateTime @updatedAt
+  updatedByUserId      Int?
+  updatedBy            User?    @relation("SettingsUpdatedBy", fields: [updatedByUserId], references: [id])
+
+  @@map("system_settings")
+}
+
+model Project {
+  id          Int       @id @default(autoincrement())
+  name        String
+  description String?
+  startDate   DateTime?
+  endDate     DateTime?
+  status      String    @default("Planned")
+  createdAt   DateTime  @default(now())
+
+  createdByUserId Int
+  createdBy       User @relation("ProjectCreatedBy", fields: [createdByUserId], references: [id])
+
+  tasks    Task[]
+  standups StandupMeeting[]
+
+  @@map("projects")
+}
+
+model Task {
+  id          Int          @id @default(autoincrement())
+  name        String
+  description String?
+  priority    TaskPriority @default(Medium)
+  status      TaskStatus   @default(Pending)
+  startDate   DateTime?
+  dueDate     DateTime?
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  projectId Int
+  project   Project @relation(fields: [projectId], references: [id])
+
+  assignedToUserId Int
+  assignedTo       User @relation(fields: [assignedToUserId], references: [id])
+
+  progressUpdates TaskProgress[]
+  notifications   Notification[]
+
+  @@map("tasks")
+}
+
+model TaskProgress {
+  id                 Int        @id @default(autoincrement())
+  status             TaskStatus
+  progressPercentage Int        @default(0)
+  remarks            String?
+  updatedAt          DateTime   @default(now())
+
+  taskId Int
+  task   Task @relation(fields: [taskId], references: [id])
+
+  userId Int
+  user   User @relation(fields: [userId], references: [id])
+
+  @@map("task_progress")
+}
+
+model Notification {
+  id        Int                @id @default(autoincrement())
+  type      NotificationType
+  message   String
+  link      String?
+  status    NotificationStatus @default(Unread)
+  createdAt DateTime           @default(now())
+
+  userId Int
+  user   User @relation(fields: [userId], references: [id])
+
+  taskId Int?
+  task   Task? @relation(fields: [taskId], references: [id])
+
+  @@map("notifications")
+}
+
+model StandupMeeting {
+  id            Int             @id @default(autoincrement())
+  scheduledTime DateTime
+  platform      StandupPlatform
+  link          String?
+  agenda        String?
+  status        StandupStatus   @default(Scheduled)
+  createdAt     DateTime        @default(now())
+
+  projectId Int
+  project   Project @relation(fields: [projectId], references: [id])
+
+  createdByUserId Int
+  createdBy       User @relation("StandupCreatedBy", fields: [createdByUserId], references: [id])
+
+  @@map("standup_meetings")
+}
+
+model ActivityLog {
+  id          Int                @id @default(autoincrement())
+  actionType  ActivityActionType
+  description String
+  ip          String?
+  userAgent   String?
+  createdAt   DateTime           @default(now())
+
+  userId Int?
+  user   User? @relation(fields: [userId], references: [id])
+
+  @@index([createdAt])
+  @@index([userId])
+  @@map("activity_logs")
+}

@@ -1,0 +1,189 @@
+PROPOSAL - EYEVISTA  
+In modern work environments, especially with the rise of hybrid and remote work, managing 
+employee productivity and collaboration is a significant challenge. Managers often lack real
+time visibility into task progress, and teams may struggle to maintain communication and 
+alignment without frequent meetings  
+EyeVista is proposed as an advanced system that allows managers and team leads 
+to monitor the real-time progress of employees performing tasks remotely or from the office. 
+It 
+combines task tracking, automated reporting, and integrated communication tools to 
+enhance productivity, accountability, and collaboration.  
+Problem Statement  
+• Limited real-time visibility: Managers cannot see exactly how tasks are progressing 
+without constant check-ins.  
+• Communication gaps: Scheduling stand-ups or follow-ups can be time-consuming, 
+leading to delays in decision-making.  
+• Task misalignment: Employees may spend time on lower-priority tasks, while high
+priority tasks get delayed.  
+• Existing tools limitations: Most project management tools focus on task listing and 
+deadlines but lack AI-driven insights, automated notifications, and integrated meeting 
+scheduling.  
+Objectives  
+• Real-time task monitoring: Track employee task progress automatically and visually 
+through dashboards.  
+• Automated notifications and alerts: Notify managers and employees of upcoming 
+deadlines or stalled tasks.  
+• Integrated stand-up scheduling: Automatically generate virtual meeting links (Google 
+Meet, Zoom, Microsoft Teams) for weekly stand-ups.  
+• Advanced reporting: Generate dynamic reports and dashboards for managers to 
+assess team performance at a glance.  
+4. Proposed Features of EyeVista  
+4.1 Manager Dashboard  
+• Visual representation of tasks by status (Pending, In Progress, Completed, Blocked).  
+• Filter tasks by employee, priority, or project.  
+• Task timeline and progress percentage.  
+• Heatmaps showing workload distribution among employees.  
+4.2 Employee Portal  
+• Personalized task list with deadlines, priorities, and instructions.  
+• Option to update progress in real-time.  
+• Automatic time tracking (optional, respecting privacy).  
+• Receive notifications for upcoming deadlines or meetings.  
+4.3 Stand-Up Automation  
+• Managers can schedule daily/weekly stand-ups.  
+• EyeVista generates virtual meeting links (Google Meet, Zoom, Teams) automatically.  
+• Sends reminders and agenda via email, SMS, or system notifications.  
+4.4 Integration and Compatibility  
+• Integrates with Google Workspace, Microsoft Office 365, Slack, and Jira.  
+• Web-based system accessible via desktop and mobile browsers.  
+• Secure login with role-based access (Manager, Team Lead, Employee).  
+4.6 Advanced Reporting  
+• Graphs, Gantt charts, and progress dashboards.  
+• Exportable reports (PDF, Excel) for meetings and performance reviews.  
+5. Workflow  
+1. Manager assigns tasks to employees in the system.  
+2. Employees update task status in real-time.  
+3. AI analyzes progress and predicts delays or resource conflicts.  
+4. Notifications and stand-up links are sent automatically.  
+5. Managers view dashboards and receive insights for decision-making.  
+6. Expected Outcomes  
+• Increased transparency in task progress for managers.  
+• Reduced delays and miscommunication within teams.  
+• Better workload distribution and improved productivity.  
+• Enhanced team accountability through data-driven insights.  
+• A scalable, fully functional prototype ready for real-world deployment.  
+EyeVista Database Design  
+  
+Entity-Relationship Overview  
+Entities (Tables):  
+1. Users (Employees & Managers)  
+2. Roles  
+3. Tasks  
+4. Task Progress / Updates  
+5. Projects  
+6. Notifications  
+7. Stand-Up Meetings  
+8. Activity Logs  
+  
+Relationships:  
+• Each User has one Role (Manager, Lead, Employee).  
+• Each Project has many Tasks.  
+• Each Task is assigned to one or more Users.  
+• Each Task can have multiple Progress Updates.  
+• Notifications are linked to Users and Tasks.  
+• Stand-up meetings are linked to Projects and Users.  
+  
+Tables and Fields  
+USER  
+FIELD TYPE DESCRTION 
+user_id  INT (PK)    
+name  VARCHAR    
+email  VARCHAR    
+password  VARCHAR    
+role_id  INT (FK)    
+created_at  TIMESTAMP    
+last_login  TIMESTAMP    
+  
+ROLES  
+FIELD TYPE DESCRTION 
+role_id  INT (PK)    
+role_name  VARCHAR    
+ 
+PROJECTS  
+FIELD TYPE DESCRTION 
+project_id  INT (PK)    
+project_name  VARCHAR    
+description  TEXT    
+start_date  DATE    
+end_date  DATE    
+created_by  INT (FK)    
+status  ENUM  Planned/Ongoing/Completef/ 
+On-Hold  
+  
+TASKS 
+FIELD TYPE DESCRTION 
+task_id  INT (PK)    
+project_id  INT (FK)    
+task_name  VARCHAR     
+description  TEXT    
+assigned_to  INT {FK)  References users (user id)  
+priority  ENUM  Low/Medium/High/Urgent  
+status  ENUM  Pending/ In progress/ 
+Completed  
+start_date   DATE    
+due_date  DATE    
+created_at  TIMESTAMP    
+updated_at  TIMESTAMP    
+  
+TASKS PROGRESS  
+FIELD TYPE DESCRTION 
+progress_id  INT (PK)    
+task_id  INT (FK)    
+user_id  INT (FK)    
+status  ENUM  Pending/ In progress/ 
+Completed  
+progress_percentage  INT   0-100%  
+assigned_to  INT {FK)  References users (user id)  
+priority  ENUM  Low/Medium/High/Urgent  
+status  ENUM  Pending/ In progress/ 
+Completed  
+remarks  TEXT  Optional comments  
+updated_at  TIMESTAMP    
+  
+  
+NOTIFICATION  
+FIELD TYPE DESCRTION 
+notification_id  INT (PK)    
+user_id  INT (FK)    
+task_id  INT (FK, Nullable)    
+type  ENUM  Task Update / Stand up/ 
+Deadline/ Alert  
+message  TEXT  Notification Content  
+link  VARCHAR  Link GMeet/Zoom  
+status  ENUM  Unread/Read/Dismissed  
+remarks  TEXT  Optional comments  
+created_at  TIMESTAMP    
+  
+STAND UP MEETINGS  
+FIELD TYPE DESCRTION 
+meeting_id  INT (PK)    
+project_id  INT (FK)    
+scheduled_time  TIMESTAMP    
+platform  ENUM  Googlemeet/ Zoom  
+link  VARCHAR  Meeting URL  
+created_by  INT {FK)    
+agenda  TEXT    
+status  ENUM  Scheduled/ 
+Completed/Cancelled  
+  
+ 
+ 
+ 
+ACTIVITY LOGS  
+FIELD 
+TYPE 
+DESCRTION 
+log_id  
+INT (PK)    
+user_id  
+INT (FK)    
+user_id  
+INT (FK)    
+action_type  
+VARCHAR  
+Task 
+Update/Login/ 
+Notification/ Meeting  
+description  
+TEXT    
+timestamp  
+TIMESTAMP    
