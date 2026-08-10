@@ -1,4 +1,5 @@
 import "dotenv/config";
+import { randomUUID } from "crypto";
 import cors from "cors";
 import express from "express";
 import bcrypt from "bcrypt";
@@ -8,6 +9,7 @@ import { prisma } from "./db";
 import { signToken } from "./auth";
 import { authRequired, requireRole, type AuthedRequest } from "./middleware";
 import { logActivity } from "./activity";
+import { suggestTaskPriority } from "./ai";
 
 const app = express();
 
@@ -318,14 +320,47 @@ app.post("/activity/ping", authRequired, async (req: AuthedRequest, res) => {
   return res.json({ ok: true });
 });
 
-// Get online users (active within last 5 minutes)
+// Employee went idle (no cursor/keyboard activity for the configured timeout) — notify them.
+app.post("/activity/idle-alert", authRequired, async (req: AuthedRequest, res) => {
+  const userId = req.user!.userId;
+
+  const settings = await prisma.systemSettings.findUnique({ where: { id: 1 } });
+  const idleTimeoutMinutes = settings?.idleTimeoutMinutes ?? 5;
+
+  // Avoid re-notifying for the same idle stretch if the client calls this more than once.
+  const dedupeWindow = new Date(Date.now() - idleTimeoutMinutes * 60 * 1000);
+  const existing = await prisma.notification.findFirst({
+    where: {
+      userId,
+      type: "Alert",
+      message: { startsWith: "You've been idle" },
+      createdAt: { gte: dedupeWindow },
+    },
+  });
+
+  if (!existing) {
+    await prisma.notification.create({
+      data: {
+        userId,
+        type: "Alert",
+        message: `You've been idle for ${idleTimeoutMinutes}+ minutes with no mouse or keyboard activity.`,
+      },
+    });
+  }
+
+  return res.json({ ok: true });
+});
+
+// Get online users (active within the configured idle timeout)
 app.get("/activity/online-users", authRequired, async (_req, res) => {
-  const fiveMinutesAgo = new Date(Date.now() - 5 * 60 * 1000);
-  
+  const settings = await prisma.systemSettings.findUnique({ where: { id: 1 } });
+  const idleTimeoutMinutes = settings?.idleTimeoutMinutes ?? 5;
+  const cutoff = new Date(Date.now() - idleTimeoutMinutes * 60 * 1000);
+
   const onlineUsers = await prisma.user.findMany({
     where: {
       lastActivity: {
-        gte: fiveMinutesAgo,
+        gte: cutoff,
       },
     },
     select: {
@@ -344,7 +379,7 @@ app.get("/activity/online-users", authRequired, async (_req, res) => {
     },
   });
 
-  return res.json(onlineUsers);
+  return res.json({ idleTimeoutMinutes, users: onlineUsers });
 });
 
 // Dashboard summary (manager/lead/admin)
@@ -478,6 +513,29 @@ const createTaskSchema = z.object({
   dueDate: z.string().optional(),
 });
 
+const suggestPrioritySchema = z.object({
+  name: z.string().min(1),
+  description: z.string().optional(),
+});
+
+app.post(
+  "/tasks/suggest-priority",
+  authRequired,
+  requireRole("admin", "manager", "lead"),
+  async (req: AuthedRequest, res) => {
+    const parsed = suggestPrioritySchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: "Invalid payload" });
+
+    try {
+      const suggestion = await suggestTaskPriority(parsed.data.name, parsed.data.description);
+      return res.json(suggestion);
+    } catch (err) {
+      console.error("Priority suggestion failed", err);
+      return res.status(502).json({ error: "Priority suggestion is unavailable right now" });
+    }
+  }
+);
+
 app.post("/tasks", authRequired, requireRole("admin", "manager", "lead"), async (req: AuthedRequest, res) => {
   const parsed = createTaskSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: "Invalid payload" });
@@ -553,7 +611,7 @@ app.get("/tasks/my-stats", authRequired, async (req: AuthedRequest, res) => {
 
   // Task details with progress and deadlines
   const taskDetails = tasks.map((task) => {
-    const latestProgress = task.progressUpdates[0]?.percentComplete ?? 0;
+    const latestProgress = task.progressUpdates[0]?.progressPercentage ?? 0;
     const isOverdue = task.dueDate && new Date(task.dueDate) < now && task.status !== "Completed";
     const daysUntilDue = task.dueDate ? Math.ceil((new Date(task.dueDate).getTime() - now.getTime()) / (1000 * 60 * 60 * 24)) : null;
     
@@ -749,16 +807,24 @@ const createStandupSchema = z.object({
   platform: z.enum(["GoogleMeet", "Zoom", "Teams"]),
   link: z.string().optional(),
   agenda: z.string().optional(),
+  recurrence: z.enum(["None", "Daily", "Weekly"]).default("None"),
+  occurrences: z.number().int().min(1).max(24).default(1),
 });
+
+const standupInclude = {
+  project: { select: { id: true, name: true } },
+  createdBy: { select: { id: true, email: true, name: true } },
+  actionItems: {
+    orderBy: { id: "asc" as const },
+    include: { assignedTo: { select: { id: true, name: true, email: true } } },
+  },
+};
 
 app.get("/standups", authRequired, async (_req, res) => {
   const standups = await prisma.standupMeeting.findMany({
     orderBy: { scheduledTime: "desc" },
     take: 50,
-    include: {
-      project: { select: { id: true, name: true } },
-      createdBy: { select: { id: true, email: true, name: true } },
-    },
+    include: standupInclude,
   });
   return res.json(standups);
 });
@@ -773,29 +839,45 @@ app.post("/standups", authRequired, requireRole("admin", "manager", "lead"), asy
   const project = await prisma.project.findUnique({ where: { id: parsed.data.projectId } });
   if (!project) return res.status(400).json({ error: "Project not found" });
 
-  const created = await prisma.standupMeeting.create({
-    data: {
-      projectId: parsed.data.projectId,
-      scheduledTime: new Date(parsed.data.scheduledTime),
-      platform: parsed.data.platform,
-      link: parsed.data.link,
-      agenda: parsed.data.agenda,
-      createdByUserId: req.user!.userId,
-    },
-    include: {
-      project: { select: { id: true, name: true } },
-      createdBy: { select: { id: true, email: true, name: true } },
-    },
-  });
+  const { recurrence, occurrences } = parsed.data;
+  const occurrenceCount = recurrence === "None" ? 1 : occurrences;
+  const seriesId = occurrenceCount > 1 ? randomUUID() : null;
+  const stepDays = recurrence === "Weekly" ? 7 : 1;
+  const baseTime = new Date(parsed.data.scheduledTime);
+
+  const occurrenceRows = [];
+  for (let i = 0; i < occurrenceCount; i++) {
+    const scheduledTime = new Date(baseTime.getTime() + i * stepDays * 24 * 60 * 60 * 1000);
+    occurrenceRows.push(
+      await prisma.standupMeeting.create({
+        data: {
+          projectId: parsed.data.projectId,
+          scheduledTime,
+          platform: parsed.data.platform,
+          link: parsed.data.link,
+          agenda: parsed.data.agenda,
+          recurrence,
+          seriesId: seriesId ?? undefined,
+          createdByUserId: req.user!.userId,
+        },
+        include: standupInclude,
+      })
+    );
+  }
+
+  const created = occurrenceRows[0];
 
   await logActivity({
     userId: req.user!.userId,
     actionType: "TaskCreated",
-    description: `Scheduled stand-up for project #${created.projectId} on ${created.scheduledTime.toISOString()}`,
+    description:
+      occurrenceCount > 1
+        ? `Scheduled recurring (${recurrence}) stand-up series for project #${created.projectId}, ${occurrenceCount} occurrences starting ${created.scheduledTime.toISOString()}`
+        : `Scheduled stand-up for project #${created.projectId} on ${created.scheduledTime.toISOString()}`,
     req,
   });
 
-  // Notify all project members
+  // Notify all project members (once for the series, not once per generated occurrence).
   const projectTasks = await prisma.task.findMany({
     where: { projectId: parsed.data.projectId },
     select: { assignedToUserId: true },
@@ -803,19 +885,44 @@ app.post("/standups", authRequired, requireRole("admin", "manager", "lead"), asy
   });
 
   const userIds = [...new Set(projectTasks.map((t) => t.assignedToUserId))];
+  const scheduleMessage =
+    occurrenceCount > 1
+      ? `Stand-up meetings scheduled for ${project.name}, starting ${baseTime.toLocaleString()} (repeats ${recurrence.toLowerCase()}, ${occurrenceCount} occurrences)`
+      : `Stand-up meeting scheduled for ${project.name} on ${baseTime.toLocaleString()}`;
+
   for (const userId of userIds) {
     await prisma.notification.create({
       data: {
         userId,
         type: "Standup",
-        message: `Stand-up meeting scheduled for ${project.name} on ${new Date(parsed.data.scheduledTime).toLocaleString()}`,
+        message: scheduleMessage,
         link: `/standups`,
+        standupId: created.id,
       },
     });
   }
 
   return res.status(201).json(created);
 });
+
+// Cancel every still-scheduled occurrence of a recurring stand-up series.
+app.patch(
+  "/standups/series/:seriesId/cancel",
+  authRequired,
+  requireRole("admin", "manager", "lead"),
+  async (req: AuthedRequest, res) => {
+    const seriesId = String(req.params.seriesId);
+
+    const result = await prisma.standupMeeting.updateMany({
+      where: { seriesId, status: "Scheduled" },
+      data: { status: "Cancelled" },
+    });
+
+    if (result.count === 0) return res.status(404).json({ error: "No scheduled occurrences found for series" });
+
+    return res.json({ ok: true, cancelled: result.count });
+  }
+);
 
 app.patch("/standups/:id", authRequired, requireRole("admin", "manager", "lead"), async (req: AuthedRequest, res) => {
   const standupId = Number(req.params.id);
@@ -825,6 +932,7 @@ app.patch("/standups/:id", authRequired, requireRole("admin", "manager", "lead")
     status: z.enum(["Scheduled", "Completed", "Cancelled"]).optional(),
     link: z.string().optional(),
     agenda: z.string().optional(),
+    notes: z.string().optional(),
   });
 
   const parsed = updateSchema.safeParse(req.body);
@@ -834,10 +942,7 @@ app.patch("/standups/:id", authRequired, requireRole("admin", "manager", "lead")
     .update({
       where: { id: standupId },
       data: parsed.data,
-      include: {
-        project: { select: { id: true, name: true } },
-        createdBy: { select: { id: true, email: true, name: true } },
-      },
+      include: standupInclude,
     })
     .catch(() => null);
 
@@ -845,6 +950,94 @@ app.patch("/standups/:id", authRequired, requireRole("admin", "manager", "lead")
 
   return res.json(updated);
 });
+
+// Stand-up action items
+const createActionItemSchema = z.object({
+  description: z.string().min(1),
+  assignedToUserId: z.number().int().optional(),
+});
+
+app.post(
+  "/standups/:id/action-items",
+  authRequired,
+  requireRole("admin", "manager", "lead"),
+  async (req: AuthedRequest, res) => {
+    const standupId = Number(req.params.id);
+    if (!Number.isFinite(standupId)) return res.status(400).json({ error: "Invalid id" });
+
+    const parsed = createActionItemSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: "Invalid payload" });
+
+    const standup = await prisma.standupMeeting.findUnique({ where: { id: standupId } });
+    if (!standup) return res.status(404).json({ error: "Stand-up not found" });
+
+    if (parsed.data.assignedToUserId) {
+      const assignee = await prisma.user.findUnique({ where: { id: parsed.data.assignedToUserId } });
+      if (!assignee) return res.status(400).json({ error: "Assignee not found" });
+    }
+
+    const created = await prisma.standupActionItem.create({
+      data: {
+        standupId,
+        description: parsed.data.description,
+        assignedToUserId: parsed.data.assignedToUserId,
+      },
+      include: { assignedTo: { select: { id: true, name: true, email: true } } },
+    });
+
+    return res.status(201).json(created);
+  }
+);
+
+app.patch("/standups/:id/action-items/:itemId", authRequired, async (req: AuthedRequest, res) => {
+  const standupId = Number(req.params.id);
+  const itemId = Number(req.params.itemId);
+  if (!Number.isFinite(standupId) || !Number.isFinite(itemId)) return res.status(400).json({ error: "Invalid id" });
+
+  const item = await prisma.standupActionItem.findUnique({ where: { id: itemId } });
+  if (!item || item.standupId !== standupId) return res.status(404).json({ error: "Action item not found" });
+
+  const canManage = ["admin", "manager", "lead"].includes(req.user!.role);
+  const isAssignee = item.assignedToUserId === req.user!.userId;
+  if (!canManage && !isAssignee) return res.status(403).json({ error: "Forbidden" });
+
+  // Assignees may only toggle completion; full edits are reserved for admin/manager/lead.
+  const schema = canManage
+    ? z.object({
+        done: z.boolean().optional(),
+        description: z.string().min(1).optional(),
+        assignedToUserId: z.number().int().nullable().optional(),
+      })
+    : z.object({ done: z.boolean() });
+
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: "Invalid payload" });
+
+  const updated = await prisma.standupActionItem.update({
+    where: { id: itemId },
+    data: parsed.data,
+    include: { assignedTo: { select: { id: true, name: true, email: true } } },
+  });
+
+  return res.json(updated);
+});
+
+app.delete(
+  "/standups/:id/action-items/:itemId",
+  authRequired,
+  requireRole("admin", "manager", "lead"),
+  async (req: AuthedRequest, res) => {
+    const standupId = Number(req.params.id);
+    const itemId = Number(req.params.itemId);
+    if (!Number.isFinite(standupId) || !Number.isFinite(itemId)) return res.status(400).json({ error: "Invalid id" });
+
+    const item = await prisma.standupActionItem.findUnique({ where: { id: itemId } });
+    if (!item || item.standupId !== standupId) return res.status(404).json({ error: "Action item not found" });
+
+    await prisma.standupActionItem.delete({ where: { id: itemId } });
+    return res.json({ ok: true });
+  }
+);
 
 // Dashboard with filters
 app.get(
@@ -993,14 +1186,20 @@ app.listen(port, async () => {
           }
         }
 
-        // Find stuck tasks (InProgress for >3 days with no progress update)
+        // Find stuck tasks (InProgress for >3 days with no progress update).
+        // Based on the latest TaskProgress entry rather than Task.updatedAt, since
+        // the latter also bumps on unrelated edits (e.g. an admin renaming the task).
         const threeDaysAgo = new Date(now.getTime() - 3 * 24 * 60 * 60 * 1000);
-        const stuckTasks = await prisma.task.findMany({
-          where: {
-            status: "InProgress",
-            updatedAt: { lt: threeDaysAgo },
+        const inProgressTasks = await prisma.task.findMany({
+          where: { status: "InProgress" },
+          include: {
+            assignedTo: true,
+            progressUpdates: { orderBy: { id: "desc" }, take: 1 },
           },
-          include: { assignedTo: true },
+        });
+        const stuckTasks = inProgressTasks.filter((task) => {
+          const lastProgressAt = task.progressUpdates[0]?.updatedAt ?? task.createdAt;
+          return lastProgressAt < threeDaysAgo;
         });
 
         for (const task of stuckTasks) {
@@ -1026,17 +1225,17 @@ app.listen(port, async () => {
           }
         }
 
-        // Check for upcoming stand-ups (within next hour)
+        // Stand-up reminders, two tiers: a heads-up ~1 hour out, and a final
+        // "starting soon" nudge ~10 minutes out. Each tier only fires once per
+        // occurrence (deduped on standupId, which is unique per meeting instance).
         const oneHourLater = new Date(now.getTime() + 60 * 60 * 1000);
-        const upcomingStandups = await prisma.standupMeeting.findMany({
-          where: {
-            status: "Scheduled",
-            scheduledTime: { gte: now, lte: oneHourLater },
-          },
-          include: { project: true },
-        });
+        const tenMinutesLater = new Date(now.getTime() + 10 * 60 * 1000);
 
-        for (const standup of upcomingStandups) {
+        async function notifyStandupTier(
+          standup: { id: number; projectId: number; link: string | null; scheduledTime: Date; project: { name: string } },
+          tag: string,
+          buildMessage: (minutesUntil: number) => string
+        ) {
           const projectTasks = await prisma.task.findMany({
             where: { projectId: standup.projectId },
             select: { assignedToUserId: true },
@@ -1044,13 +1243,15 @@ app.listen(port, async () => {
           });
 
           const userIds = [...new Set(projectTasks.map((t) => t.assignedToUserId))];
+          const minutesUntil = Math.max(0, Math.round((standup.scheduledTime.getTime() - now.getTime()) / 60000));
+
           for (const userId of userIds) {
             const existing = await prisma.notification.findFirst({
               where: {
                 userId,
+                standupId: standup.id,
                 type: "Standup",
-                message: { contains: standup.project.name },
-                createdAt: { gte: new Date(now.getTime() - 30 * 60 * 1000) },
+                message: { startsWith: tag },
               },
             });
 
@@ -1058,13 +1259,41 @@ app.listen(port, async () => {
               await prisma.notification.create({
                 data: {
                   userId,
+                  standupId: standup.id,
                   type: "Standup",
-                  message: `Stand-up meeting for ${standup.project.name} starts in ${Math.round((standup.scheduledTime.getTime() - now.getTime()) / 60000)} minutes`,
+                  message: `${tag} ${buildMessage(minutesUntil)}`,
                   link: standup.link ?? `/standups`,
                 },
               });
             }
           }
+        }
+
+        const finalReminderStandups = await prisma.standupMeeting.findMany({
+          where: { status: "Scheduled", scheduledTime: { gte: now, lte: tenMinutesLater } },
+          include: { project: true },
+        });
+        for (const standup of finalReminderStandups) {
+          await notifyStandupTier(
+            standup,
+            "🔔",
+            (minutesUntil) =>
+              minutesUntil <= 1
+                ? `Stand-up for ${standup.project.name} is starting now — join now`
+                : `Stand-up for ${standup.project.name} starts in ${minutesUntil} minutes — join now`
+          );
+        }
+
+        const headsUpStandups = await prisma.standupMeeting.findMany({
+          where: { status: "Scheduled", scheduledTime: { gt: tenMinutesLater, lte: oneHourLater } },
+          include: { project: true },
+        });
+        for (const standup of headsUpStandups) {
+          await notifyStandupTier(
+            standup,
+            "⏰",
+            (minutesUntil) => `Stand-up for ${standup.project.name} starts in ${minutesUntil} minutes`
+          );
         }
       } catch (error) {
         console.error("Background job error:", error);

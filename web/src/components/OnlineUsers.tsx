@@ -13,15 +13,22 @@ type OnlineUser = {
   role: { name: string };
 };
 
+type OnlineUsersResponse = {
+  idleTimeoutMinutes: number;
+  users: OnlineUser[];
+};
+
 export function OnlineUsers() {
   const { token } = useAuth();
   const [users, setUsers] = useState<OnlineUser[]>([]);
+  const [idleTimeoutMinutes, setIdleTimeoutMinutes] = useState(5);
 
   async function load() {
     if (!token) return;
     try {
-      const list = await apiFetch<OnlineUser[]>("/activity/online-users", { token });
-      setUsers(list);
+      const res = await apiFetch<OnlineUsersResponse>("/activity/online-users", { token });
+      setUsers(res.users);
+      setIdleTimeoutMinutes(res.idleTimeoutMinutes);
     } catch {
       // ignore
     }
@@ -61,7 +68,7 @@ export function OnlineUsers() {
         />
       </Box>
       <Typography variant="body2" color="text.secondary" mb={1.5}>
-        Users active in the last 5 minutes
+        Users active in the last {idleTimeoutMinutes} minute{idleTimeoutMinutes === 1 ? "" : "s"}
       </Typography>
       <List dense>
         {users.map((u) => (

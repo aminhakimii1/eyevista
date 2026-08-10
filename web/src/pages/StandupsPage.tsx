@@ -2,13 +2,16 @@ import { useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   Box,
   Button,
+  Checkbox,
   Chip,
   Dialog,
   DialogActions,
   DialogContent,
   DialogTitle,
+  Divider,
   IconButton,
   MenuItem,
+  Stack,
   Table,
   TableBody,
   TableCell,
@@ -18,9 +21,18 @@ import {
   Typography,
 } from "@mui/material";
 import EditIcon from "@mui/icons-material/Edit";
+import DeleteIcon from "@mui/icons-material/Delete";
+import EventRepeatIcon from "@mui/icons-material/EventRepeat";
 import { apiFetch } from "../api";
 import { useAuth } from "../auth";
 import { Card, ErrorState, LoadingState, PageHeader } from "../ui/components";
+
+type ActionItem = {
+  id: number;
+  description: string;
+  done: boolean;
+  assignedTo: { id: number; name: string; email: string } | null;
+};
 
 type Standup = {
   id: number;
@@ -28,10 +40,14 @@ type Standup = {
   platform: "GoogleMeet" | "Zoom" | "Teams";
   link: string | null;
   agenda: string | null;
+  notes: string | null;
   status: "Scheduled" | "Completed" | "Cancelled";
+  recurrence: "None" | "Daily" | "Weekly";
+  seriesId: string | null;
   createdAt: string;
   project: { id: number; name: string };
   createdBy: { id: number; email: string; name: string };
+  actionItems: ActionItem[];
 };
 
 type Project = {
@@ -39,10 +55,13 @@ type Project = {
   name: string;
 };
 
+type UserOption = { id: number; name: string; email: string };
+
 export function StandupsPage() {
   const { token, user } = useAuth();
   const [standups, setStandups] = useState<Standup[] | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
+  const [users, setUsers] = useState<UserOption[]>([]);
   const [error, setError] = useState<string | null>(null);
 
   const [createOpen, setCreateOpen] = useState(false);
@@ -51,6 +70,8 @@ export function StandupsPage() {
   const [platform, setPlatform] = useState<"GoogleMeet" | "Zoom" | "Teams">("GoogleMeet");
   const [link, setLink] = useState("");
   const [agenda, setAgenda] = useState("");
+  const [recurrence, setRecurrence] = useState<"None" | "Daily" | "Weekly">("None");
+  const [occurrences, setOccurrences] = useState(5);
   const [saving, setSaving] = useState(false);
 
   const [editOpen, setEditOpen] = useState(false);
@@ -58,6 +79,16 @@ export function StandupsPage() {
   const [editStatus, setEditStatus] = useState<"Scheduled" | "Completed" | "Cancelled">("Scheduled");
   const [editLink, setEditLink] = useState("");
   const [editAgenda, setEditAgenda] = useState("");
+  const [editNotes, setEditNotes] = useState("");
+  const [newItemDescription, setNewItemDescription] = useState("");
+  const [newItemAssignee, setNewItemAssignee] = useState<number | "">("");
+  const [itemSaving, setItemSaving] = useState(false);
+
+  const [itemsViewStandupId, setItemsViewStandupId] = useState<number | null>(null);
+  const itemsViewStandup = useMemo(
+    () => standups?.find((s) => s.id === itemsViewStandupId) ?? null,
+    [standups, itemsViewStandupId]
+  );
 
   const canManage = useMemo(() => user?.role === "admin" || user?.role === "manager" || user?.role === "lead", [user]);
   const canView = useMemo(() => canManage || user?.role === "employee", [canManage, user]);
@@ -84,11 +115,30 @@ export function StandupsPage() {
     }
   }
 
+  async function loadUsers() {
+    if (!token || !canManage) return;
+    try {
+      const list = await apiFetch<UserOption[]>("/users", { token });
+      setUsers(list);
+    } catch {
+      // ignore
+    }
+  }
+
   useEffect(() => {
     void load();
     void loadProjects();
+    void loadUsers();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
+
+  // Keep the dialog open on the freshly reloaded copy of the standup being edited.
+  useEffect(() => {
+    if (!editingStandup || !standups) return;
+    const refreshed = standups.find((s) => s.id === editingStandup.id);
+    if (refreshed) setEditingStandup(refreshed);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [standups]);
 
   async function onCreate(e: FormEvent) {
     e.preventDefault();
@@ -103,6 +153,8 @@ export function StandupsPage() {
           projectId,
           scheduledTime,
           platform,
+          recurrence,
+          occurrences: recurrence === "None" ? 1 : occurrences,
           ...(link.trim() ? { link: link.trim() } : {}),
           ...(agenda.trim() ? { agenda: agenda.trim() } : {}),
         },
@@ -113,6 +165,8 @@ export function StandupsPage() {
       setLink("");
       setAgenda("");
       setPlatform("GoogleMeet");
+      setRecurrence("None");
+      setOccurrences(5);
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to schedule stand-up");
@@ -126,6 +180,9 @@ export function StandupsPage() {
     setEditStatus(standup.status);
     setEditLink(standup.link || "");
     setEditAgenda(standup.agenda || "");
+    setEditNotes(standup.notes || "");
+    setNewItemDescription("");
+    setNewItemAssignee("");
     setEditOpen(true);
   }
 
@@ -141,6 +198,7 @@ export function StandupsPage() {
         method: "PATCH",
         body: {
           status: editStatus,
+          notes: editNotes.trim() || undefined,
           ...(editLink.trim() ? { link: editLink.trim() } : {}),
           ...(editAgenda.trim() ? { agenda: editAgenda.trim() } : {}),
         },
@@ -153,6 +211,72 @@ export function StandupsPage() {
     } finally {
       setSaving(false);
     }
+  }
+
+  async function onCancelSeries(seriesId: string) {
+    if (!token) return;
+    setError(null);
+    try {
+      await apiFetch(`/standups/series/${seriesId}/cancel`, { token, method: "PATCH" });
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to cancel series");
+    }
+  }
+
+  async function onAddActionItem() {
+    if (!token || !editingStandup || !newItemDescription.trim()) return;
+    setItemSaving(true);
+    setError(null);
+    try {
+      await apiFetch(`/standups/${editingStandup.id}/action-items`, {
+        token,
+        body: {
+          description: newItemDescription.trim(),
+          ...(newItemAssignee ? { assignedToUserId: newItemAssignee } : {}),
+        },
+      });
+      setNewItemDescription("");
+      setNewItemAssignee("");
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to add action item");
+    } finally {
+      setItemSaving(false);
+    }
+  }
+
+  async function onToggleActionItem(standupId: number, item: ActionItem) {
+    if (!token) return;
+    setError(null);
+    try {
+      await apiFetch(`/standups/${standupId}/action-items/${item.id}`, {
+        token,
+        method: "PATCH",
+        body: { done: !item.done },
+      });
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update action item");
+    }
+  }
+
+  async function onDeleteActionItem(standupId: number, item: ActionItem) {
+    if (!token) return;
+    setError(null);
+    try {
+      await apiFetch(`/standups/${standupId}/action-items/${item.id}`, {
+        token,
+        method: "DELETE",
+      });
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete action item");
+    }
+  }
+
+  function canToggleItem(item: ActionItem) {
+    return canManage || item.assignedTo?.id === user?.id;
   }
 
   if (!canView) {
@@ -198,6 +322,7 @@ export function StandupsPage() {
                 <TableCell>Platform</TableCell>
                 <TableCell>Link</TableCell>
                 <TableCell>Status</TableCell>
+                <TableCell>Action Items</TableCell>
                 <TableCell>Created By</TableCell>
                 {canManage && <TableCell>Actions</TableCell>}
               </TableRow>
@@ -215,17 +340,28 @@ export function StandupsPage() {
                     <Typography variant="caption" color="text.secondary">
                       {new Date(s.scheduledTime).toLocaleTimeString()}
                     </Typography>
+                    {s.recurrence !== "None" && (
+                      <Box mt={0.5}>
+                        <Chip
+                          icon={<EventRepeatIcon fontSize="small" />}
+                          label={s.recurrence}
+                          size="small"
+                          variant="outlined"
+                          color="secondary"
+                        />
+                      </Box>
+                    )}
                   </TableCell>
                   <TableCell>
                     <Chip label={s.platform} size="small" variant="outlined" />
                   </TableCell>
                   <TableCell>
                     {s.link ? (
-                      <Button 
-                        size="small" 
-                        component="a" 
-                        href={s.link.startsWith('http') ? s.link : `https://${s.link}`} 
-                        target="_blank" 
+                      <Button
+                        size="small"
+                        component="a"
+                        href={s.link.startsWith("http") ? s.link : `https://${s.link}`}
+                        target="_blank"
                         rel="noopener noreferrer"
                       >
                         Join
@@ -246,6 +382,22 @@ export function StandupsPage() {
                     />
                   </TableCell>
                   <TableCell>
+                    {s.actionItems.length === 0 ? (
+                      <Typography variant="caption" color="text.secondary">
+                        None
+                      </Typography>
+                    ) : (
+                      <Button
+                        size="small"
+                        variant="text"
+                        onClick={() => setItemsViewStandupId(s.id)}
+                        sx={{ textTransform: "none", minWidth: 0, px: 0.5 }}
+                      >
+                        {s.actionItems.filter((i) => i.done).length}/{s.actionItems.length} done
+                      </Button>
+                    )}
+                  </TableCell>
+                  <TableCell>
                     <Typography variant="body2">{s.createdBy.name}</Typography>
                     <Typography variant="caption" color="text.secondary">
                       {s.createdBy.email}
@@ -253,9 +405,20 @@ export function StandupsPage() {
                   </TableCell>
                   {canManage && (
                     <TableCell>
-                      <IconButton size="small" onClick={() => openEdit(s)}>
-                        <EditIcon fontSize="small" />
-                      </IconButton>
+                      <Box display="flex" gap={0.5}>
+                        <IconButton size="small" onClick={() => openEdit(s)} title="Edit / notes / action items">
+                          <EditIcon fontSize="small" />
+                        </IconButton>
+                        {s.seriesId && s.status === "Scheduled" && (
+                          <IconButton
+                            size="small"
+                            onClick={() => void onCancelSeries(s.seriesId!)}
+                            title="Cancel this and all future occurrences in the series"
+                          >
+                            <EventRepeatIcon fontSize="small" color="error" />
+                          </IconButton>
+                        )}
+                      </Box>
                     </TableCell>
                   )}
                 </TableRow>
@@ -293,6 +456,7 @@ export function StandupsPage() {
               onChange={(e) => setScheduledTime(e.target.value)}
               InputLabelProps={{ shrink: true }}
               required
+              helperText={recurrence !== "None" ? "First occurrence — later ones repeat from this time." : " "}
             />
 
             <TextField select label="Platform" value={platform} onChange={(e) => setPlatform(e.target.value as "GoogleMeet" | "Zoom" | "Teams")}>
@@ -300,6 +464,30 @@ export function StandupsPage() {
               <MenuItem value="Zoom">Zoom</MenuItem>
               <MenuItem value="Teams">Microsoft Teams</MenuItem>
             </TextField>
+
+            <Box display="flex" gap={2}>
+              <TextField
+                select
+                label="Repeats"
+                value={recurrence}
+                onChange={(e) => setRecurrence(e.target.value as "None" | "Daily" | "Weekly")}
+                fullWidth
+              >
+                <MenuItem value="None">Does not repeat</MenuItem>
+                <MenuItem value="Daily">Daily</MenuItem>
+                <MenuItem value="Weekly">Weekly</MenuItem>
+              </TextField>
+              {recurrence !== "None" && (
+                <TextField
+                  label="Occurrences"
+                  type="number"
+                  inputProps={{ min: 1, max: 24 }}
+                  value={occurrences}
+                  onChange={(e) => setOccurrences(Math.min(24, Math.max(1, Number(e.target.value))))}
+                  fullWidth
+                />
+              )}
+            </Box>
 
             <TextField
               label="Meeting Link (optional)"
@@ -322,6 +510,11 @@ export function StandupsPage() {
               Cancel
             </Button>
             <Button type="submit" disabled={!projectId || !scheduledTime || saving}>
+              {saving ? "Scheduling..." : recurrence === "None" ? "Schedule" : `Schedule ${occurrences} occurrences`}
+            </Button>
+          </DialogActions>
+        </form>
+      </Dialog>
 
       <Dialog open={editOpen} onClose={() => setEditOpen(false)} fullWidth maxWidth="sm">
         <DialogTitle>Edit Stand-up Meeting</DialogTitle>
@@ -353,6 +546,84 @@ export function StandupsPage() {
               minRows={3}
               placeholder="Sprint review, blockers discussion..."
             />
+
+            <TextField
+              label="Notes / minutes"
+              value={editNotes}
+              onChange={(e) => setEditNotes(e.target.value)}
+              multiline
+              minRows={3}
+              placeholder="What was discussed, blockers raised, decisions made..."
+            />
+
+            <Divider />
+
+            <Box>
+              <Typography variant="subtitle2" fontWeight={800} gutterBottom>
+                Action items
+              </Typography>
+
+              {editingStandup?.actionItems.length ? (
+                <Stack spacing={0.5} mb={1.5}>
+                  {editingStandup.actionItems.map((item) => (
+                    <Box key={item.id} display="flex" alignItems="center" gap={0.5}>
+                      <Checkbox
+                        size="small"
+                        checked={item.done}
+                        onChange={() => void onToggleActionItem(editingStandup!.id, item)}
+                      />
+                      <Typography
+                        variant="body2"
+                        sx={{ flex: 1, textDecoration: item.done ? "line-through" : "none" }}
+                        color={item.done ? "text.secondary" : "text.primary"}
+                      >
+                        {item.description}
+                        {item.assignedTo ? ` — ${item.assignedTo.name}` : ""}
+                      </Typography>
+                      <IconButton size="small" onClick={() => void onDeleteActionItem(editingStandup!.id, item)}>
+                        <DeleteIcon fontSize="small" />
+                      </IconButton>
+                    </Box>
+                  ))}
+                </Stack>
+              ) : (
+                <Typography variant="body2" color="text.secondary" mb={1.5}>
+                  No action items yet.
+                </Typography>
+              )}
+
+              <Box display="flex" gap={1} alignItems="center">
+                <TextField
+                  size="small"
+                  placeholder="New action item..."
+                  value={newItemDescription}
+                  onChange={(e) => setNewItemDescription(e.target.value)}
+                  fullWidth
+                />
+                <TextField
+                  select
+                  size="small"
+                  label="Assignee"
+                  value={newItemAssignee}
+                  onChange={(e) => setNewItemAssignee(e.target.value ? Number(e.target.value) : "")}
+                  sx={{ minWidth: 160 }}
+                >
+                  <MenuItem value="">Unassigned</MenuItem>
+                  {users.map((u) => (
+                    <MenuItem key={u.id} value={u.id}>
+                      {u.name}
+                    </MenuItem>
+                  ))}
+                </TextField>
+                <Button
+                  variant="outlined"
+                  onClick={() => void onAddActionItem()}
+                  disabled={!newItemDescription.trim() || itemSaving}
+                >
+                  Add
+                </Button>
+              </Box>
+            </Box>
           </DialogContent>
           <DialogActions sx={{ px: 3, pb: 2 }}>
             <Button variant="text" onClick={() => setEditOpen(false)}>
@@ -364,10 +635,47 @@ export function StandupsPage() {
           </DialogActions>
         </form>
       </Dialog>
-              {saving ? "Scheduling..." : "Schedule"}
-            </Button>
-          </DialogActions>
-        </form>
+
+      <Dialog open={itemsViewStandup != null} onClose={() => setItemsViewStandupId(null)} fullWidth maxWidth="xs">
+        <DialogTitle>
+          Action items
+          {itemsViewStandup ? ` — ${itemsViewStandup.project.name}` : ""}
+        </DialogTitle>
+        <DialogContent>
+          {itemsViewStandup?.actionItems.length ? (
+            <Stack spacing={0.5} mt={0.5}>
+              {itemsViewStandup.actionItems.map((item) => {
+                const mine = item.assignedTo?.id === user?.id;
+                return (
+                  <Box key={item.id} display="flex" alignItems="center" gap={0.5}>
+                    <Checkbox
+                      size="small"
+                      checked={item.done}
+                      disabled={!canToggleItem(item)}
+                      onChange={() => void onToggleActionItem(itemsViewStandup.id, item)}
+                    />
+                    <Typography
+                      variant="body2"
+                      sx={{ flex: 1, textDecoration: item.done ? "line-through" : "none" }}
+                      color={item.done ? "text.secondary" : "text.primary"}
+                    >
+                      {item.description}
+                      {item.assignedTo ? ` — ${item.assignedTo.name}` : ""}
+                    </Typography>
+                    {mine && <Chip label="You" size="small" color="primary" variant="outlined" />}
+                  </Box>
+                );
+              })}
+            </Stack>
+          ) : (
+            <Typography variant="body2" color="text.secondary">
+              No action items yet.
+            </Typography>
+          )}
+        </DialogContent>
+        <DialogActions sx={{ px: 3, pb: 2 }}>
+          <Button onClick={() => setItemsViewStandupId(null)}>Close</Button>
+        </DialogActions>
       </Dialog>
     </Box>
   );

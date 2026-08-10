@@ -11,6 +11,7 @@ import {
   TextField,
   Typography,
 } from "@mui/material";
+import AutoAwesomeIcon from "@mui/icons-material/AutoAwesome";
 import { useParams } from "react-router-dom";
 import { apiFetch } from "../api";
 import { useAuth } from "../auth";
@@ -52,6 +53,8 @@ export function ProjectDetailPage() {
   const [taskPriority, setTaskPriority] = useState<Priority>("Medium");
   const [taskAssigneeId, setTaskAssigneeId] = useState<number | "">("");
   const [taskDueDate, setTaskDueDate] = useState("");
+  const [suggesting, setSuggesting] = useState(false);
+  const [suggestReason, setSuggestReason] = useState<string | null>(null);
 
   const canManage = useMemo(() => user?.role === "admin" || user?.role === "manager" || user?.role === "lead", [user]);
 
@@ -85,6 +88,25 @@ export function ProjectDetailPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token, projectId]);
 
+  async function onSuggestPriority() {
+    if (!token || !taskName.trim()) return;
+
+    setSuggesting(true);
+    setSuggestReason(null);
+    try {
+      const suggestion = await apiFetch<{ priority: Priority; reason: string }>("/tasks/suggest-priority", {
+        token,
+        body: { name: taskName, description: taskDesc || undefined },
+      });
+      setTaskPriority(suggestion.priority);
+      setSuggestReason(suggestion.reason);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to suggest priority");
+    } finally {
+      setSuggesting(false);
+    }
+  }
+
   async function onCreateTask(e: FormEvent) {
     e.preventDefault();
     if (!token) return;
@@ -113,6 +135,7 @@ export function ProjectDetailPage() {
       setTaskPriority("Medium");
       setTaskAssigneeId("");
       setTaskDueDate("");
+      setSuggestReason(null);
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to create task");
@@ -206,12 +229,30 @@ export function ProjectDetailPage() {
             <TextField label="Task name" value={taskName} onChange={(e) => setTaskName(e.target.value)} required />
             <TextField label="Description" value={taskDesc} onChange={(e) => setTaskDesc(e.target.value)} multiline minRows={3} />
 
-            <TextField select label="Priority" value={taskPriority} onChange={(e) => setTaskPriority(e.target.value as Priority)}>
-              <MenuItem value="Low">Low</MenuItem>
-              <MenuItem value="Medium">Medium</MenuItem>
-              <MenuItem value="High">High</MenuItem>
-              <MenuItem value="Urgent">Urgent</MenuItem>
-            </TextField>
+            <Box display="flex" gap={1} alignItems="flex-start">
+              <TextField
+                select
+                label="Priority"
+                value={taskPriority}
+                onChange={(e) => setTaskPriority(e.target.value as Priority)}
+                helperText={suggestReason ?? " "}
+                fullWidth
+              >
+                <MenuItem value="Low">Low</MenuItem>
+                <MenuItem value="Medium">Medium</MenuItem>
+                <MenuItem value="High">High</MenuItem>
+                <MenuItem value="Urgent">Urgent</MenuItem>
+              </TextField>
+              <Button
+                variant="outlined"
+                startIcon={<AutoAwesomeIcon fontSize="small" />}
+                onClick={() => void onSuggestPriority()}
+                disabled={!taskName.trim() || suggesting}
+                sx={{ whiteSpace: "nowrap", mt: 0.25 }}
+              >
+                {suggesting ? "Thinking…" : "Suggest"}
+              </Button>
+            </Box>
 
             <TextField
               select

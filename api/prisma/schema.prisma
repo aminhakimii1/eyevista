@@ -36,6 +36,12 @@ enum StandupStatus {
   Cancelled
 }
 
+enum StandupRecurrence {
+  None
+  Daily
+  Weekly
+}
+
 enum NotificationType {
   TaskUpdate
   Standup
@@ -89,6 +95,7 @@ model User {
   notifications   Notification[]
   standupsCreated StandupMeeting[] @relation("StandupCreatedBy")
   activityLogs    ActivityLog[]
+  actionItems     StandupActionItem[]
 
   updatedSettings SystemSettings[] @relation("SettingsUpdatedBy")
 
@@ -179,17 +186,23 @@ model Notification {
   taskId Int?
   task   Task? @relation(fields: [taskId], references: [id])
 
+  standupId Int?
+  standup   StandupMeeting? @relation(fields: [standupId], references: [id])
+
   @@map("notifications")
 }
 
 model StandupMeeting {
-  id            Int             @id @default(autoincrement())
+  id            Int               @id @default(autoincrement())
   scheduledTime DateTime
   platform      StandupPlatform
   link          String?
   agenda        String?
-  status        StandupStatus   @default(Scheduled)
-  createdAt     DateTime        @default(now())
+  notes         String?
+  status        StandupStatus     @default(Scheduled)
+  recurrence    StandupRecurrence @default(None)
+  seriesId      String?
+  createdAt     DateTime          @default(now())
 
   projectId Int
   project   Project @relation(fields: [projectId], references: [id])
@@ -197,7 +210,26 @@ model StandupMeeting {
   createdByUserId Int
   createdBy       User @relation("StandupCreatedBy", fields: [createdByUserId], references: [id])
 
+  actionItems   StandupActionItem[]
+  notifications Notification[]
+
+  @@index([seriesId])
   @@map("standup_meetings")
+}
+
+model StandupActionItem {
+  id          Int      @id @default(autoincrement())
+  description String
+  done        Boolean  @default(false)
+  createdAt   DateTime @default(now())
+
+  standupId Int
+  standup   StandupMeeting @relation(fields: [standupId], references: [id])
+
+  assignedToUserId Int?
+  assignedTo       User? @relation(fields: [assignedToUserId], references: [id])
+
+  @@map("standup_action_items")
 }
 
 model ActivityLog {

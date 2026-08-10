@@ -44,7 +44,7 @@ export function TasksPage() {
     timeoutMinutes: idleTimeout,
     onIdle: () => {
       if (!token) return;
-      void apiFetch("/activity/ping", { token }).catch(() => undefined);
+      void apiFetch("/activity/idle-alert", { token, method: "POST" }).catch(() => undefined);
     },
     onActive: () => {
       if (!token) return;
